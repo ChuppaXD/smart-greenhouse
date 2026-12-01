@@ -413,6 +413,13 @@ class CommandLogRow(Base):
         server_default=text("now()"),
     )
 
+    __table_args__ = (
+        Index(
+            "ix_command_log_created_at",
+            "created_at",
+        ),
+    )
+
 
 class AlertRow(Base):
     __tablename__ = "alerts"
@@ -494,5 +501,15 @@ class AlertRow(Base):
         Index(
             "ix_alerts_zone_id",
             "zone_id",
+        ),
+        Index(
+            "ix_alerts_status_created_at",
+            "status",
+            "created_at",
+        ),
+        Index(
+            "ix_alerts_location_created_at",
+            "location_id",
+            "created_at",
         ),
     )

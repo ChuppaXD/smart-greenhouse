@@ -1,4 +1,3 @@
-
 import { useEffect, useState } from "react";
 
 import {
@@ -9,6 +8,11 @@ import {
   type LocationSummaryDto,
   type ZoneDto,
 } from "../../services/api";
+import {
+  subscribeRealtime,
+  subscribeRealtimeStatus,
+  type RealtimeStatus,
+} from "../../services/realtime";
 
 
 function severityStyle(severity: string): string {
@@ -33,6 +37,8 @@ export default function EventFeed() {
 
   const [locationId, setLocationId] = useState("");
   const [zoneId, setZoneId] = useState("");
+  const [socketStatus, setSocketStatus] =
+    useState<RealtimeStatus>("down");
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(
@@ -107,8 +113,7 @@ export default function EventFeed() {
     };
   }, [locationId]);
 
-  // Poll the persisted alerts every five seconds.
-  // Phase 12 will use the realtime.ts interface.
+  // Load persisted alerts and react to WebSocket alert events.
   useEffect(() => {
     let active = true;
 
@@ -143,15 +148,55 @@ export default function EventFeed() {
     setLoading(true);
     void loadAlerts();
 
-    const interval = window.setInterval(() => {
-      void loadAlerts();
-    }, 5000);
+    const unsubscribeStatus =
+      subscribeRealtimeStatus(setSocketStatus);
+
+    const unsubscribeEvents = subscribeRealtime(
+      (event) => {
+        if (event.type !== "alert.created") {
+          return;
+        }
+
+        const alert = event.payload as {
+          location_id?: string | null;
+          zone_id?: string | null;
+        };
+
+        if (
+          locationId &&
+          alert.location_id !== locationId
+        ) {
+          return;
+        }
+
+        if (zoneId && alert.zone_id !== zoneId) {
+          return;
+        }
+
+        // Load the persisted alert from the API.
+        void loadAlerts();
+      }
+    );
+
+    // Poll only when the WebSocket isn't connected.
+    const timer =
+      socketStatus !== "connected"
+        ? window.setInterval(() => {
+            void loadAlerts();
+          }, 5000)
+        : null;
 
     return () => {
       active = false;
-      window.clearInterval(interval);
+
+      if (timer !== null) {
+        window.clearInterval(timer);
+      }
+
+      unsubscribeEvents();
+      unsubscribeStatus();
     };
-  }, [locationId, zoneId]);
+  }, [locationId, zoneId, socketStatus]);
 
   return (
     <div className="space-y-5">

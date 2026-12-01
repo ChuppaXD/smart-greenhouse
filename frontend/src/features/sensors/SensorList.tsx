@@ -9,6 +9,11 @@ import {
   type ReadingDto,
   type SensorDto,
 } from "../../services/api";
+import {
+  subscribeRealtime,
+  subscribeRealtimeStatus,
+  type RealtimeStatus,
+} from "../../services/realtime";
 
 
 type SensorCardProps = {
@@ -51,6 +56,9 @@ function SensorCard({
     useState(
       sensor.tracking_enabled
     );
+
+  const [socketStatus, setSocketStatus] =
+    useState<RealtimeStatus>("down");
 
 
   async function handleReadNow() {
@@ -135,6 +143,44 @@ function SensorCard({
 
 
   useEffect(() => {
+    const unsubscribeStatus =
+      subscribeRealtimeStatus(setSocketStatus);
+
+    const unsubscribeEvents = subscribeRealtime(
+      (event) => {
+        if (event.type !== "reading.created") {
+          return;
+        }
+
+        const reading =
+          event.payload as Partial<ReadingDto>;
+
+        if (reading.device_id !== sensor.id) {
+          return;
+        }
+
+        if (
+          typeof reading.value !== "number" ||
+          typeof reading.unit !== "string" ||
+          typeof reading.source !== "string" ||
+          typeof reading.recorded_at !== "string"
+        ) {
+          return;
+        }
+
+        setLatest(reading as ReadingDto);
+        setLoading(false);
+      }
+    );
+
+    return () => {
+      unsubscribeEvents();
+      unsubscribeStatus();
+    };
+  }, [sensor.id]);
+
+
+  useEffect(() => {
     let active = true;
 
     async function loadLatest() {
@@ -163,10 +209,17 @@ function SensorCard({
       }
     }
 
+    // Initial loading and fallback after reconnecting.
     void loadLatest();
 
-    // Temporary Phase 5 polling.
-    // Phase 12 replaces this with WebSocket updates.
+    // When WebSocket is connected, do not poll.
+    if (socketStatus === "connected") {
+      return () => {
+        active = false;
+      };
+    }
+
+    // Phase 5 fallback while WebSocket is unavailable.
     const timer =
       window.setInterval(
         () => {
@@ -179,7 +232,7 @@ function SensorCard({
       active = false;
       window.clearInterval(timer);
     };
-  }, [sensor.id]);
+  }, [sensor.id, socketStatus]);
 
 
   return (

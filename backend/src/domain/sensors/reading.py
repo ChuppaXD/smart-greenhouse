@@ -15,5 +15,10 @@ class Reading:
         if self.recorded_at.tzinfo is None:
             raise ValueError("recorded_at must be timezone-aware")
 
-        if self.source not in {"simulation", "mqtt", "vendor"}:
+        if self.source not in {
+            "simulation",
+            "mqtt",
+            "http",
+            "vendor",
+        }:
             raise ValueError(f"Unsupported reading source: {self.source}")

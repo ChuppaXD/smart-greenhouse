@@ -9,48 +9,52 @@ class MqttSensorAdapter:
         self,
         device: Device,
         payload: dict,
+        source: str = "mqtt",
     ) -> Reading:
         if device.id is None:
             raise ValueError(
-                "Cannot translate data for an unpersisted device."
+                "Cannot translate data for "
+                "an unpersisted device."
             )
 
         if not isinstance(payload, dict):
             raise ValueError(
-                "MQTT payload must be a dictionary."
+                "Payload must be a dictionary."
             )
 
         if "value" not in payload:
             raise ValueError(
-                "MQTT payload is missing 'value'."
+                "Payload is missing 'value'."
             )
 
         if "unit" not in payload:
             raise ValueError(
-                "MQTT payload is missing 'unit'."
+                "Payload is missing 'unit'."
+            )
+
+        if source not in {"mqtt", "http"}:
+            raise ValueError(
+                f"Unsupported transport source: {source}"
             )
 
         try:
             value = float(payload["value"])
-        except (
-            TypeError,
-            ValueError,
-        ) as exc:
+        except (TypeError, ValueError) as exc:
             raise ValueError(
-                "MQTT value must be numeric."
+                "Reading value must be numeric."
             ) from exc
 
         unit = str(payload["unit"])
 
         if not unit.strip():
             raise ValueError(
-                "MQTT unit must not be empty."
+                "Reading unit must not be empty."
             )
 
         return Reading(
             device_id=device.id,
             value=value,
             unit=unit,
-            source="mqtt",
+            source=source,
             recorded_at=datetime.now(timezone.utc),
         )

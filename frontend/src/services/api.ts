@@ -4,9 +4,13 @@ export type HealthResponse = {
 };
 
 
-const API_BASE_URL =
+export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL ||
-  "http://localhost:8000";
+  "http://localhost:8000"
+)
+  .replace(/\/api\/?$/, "")
+  .replace(/\/$/, "");
+
 
 
 async function getErrorMessage(
@@ -622,9 +626,8 @@ export type CommandLogDto = {
   created_at: string;
 };
 
-const phase10BaseUrl = (
-  import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000"
-).replace(/\/+$/, "");
+const phase10BaseUrl = API_BASE_URL;
+
 
 function phase10Url(path: string): string {
   if (

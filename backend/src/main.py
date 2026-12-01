@@ -23,12 +23,28 @@ from application.readings.sampler import (
 from application.readings.service import (
     ReadingIngest,
 )
+from application.realtime.connection_manager import (
+    connection_manager,
+)
+from application.realtime.ws_subscriber import (
+    DashboardWebSocketSubscriber,
+)
+from domain.events.events import (
+    ActuatorStateChanged,
+    AlertCreated,
+    ReadingCreated,
+)
 from infrastructure.adapters.sensors.selector import (
     SensorAdapterSelector,
 )
 from infrastructure.db import (
     SessionLocal,
 )
+from infrastructure.mqtt.subscriber import (
+    start_mqtt_subscriber,
+    stop_mqtt_subscriber,
+)
+from infrastructure.observer_wiring import event_bus
 from infrastructure.persistence.device_repository import (
     DeviceRepository,
 )
@@ -38,6 +54,9 @@ from infrastructure.persistence.reading_repository import (
 from infrastructure.settings import settings
 from interfaces.api.actuators import (
     router as actuators_router,
+)
+from interfaces.api.alerts import (
+    router as alerts_router,
 )
 from interfaces.api.automation import (
     router as automation_router,
@@ -60,13 +79,16 @@ from interfaces.api.overview import (
 from interfaces.api.sensors import (
     router as sensors_router,
 )
-from infrastructure.observer_wiring import event_bus
-from interfaces.api.alerts import (
-    router as alerts_router,
+from interfaces.api.ws import (
+    router as ws_router,
 )
 
 
 logger = logging.getLogger(__name__)
+
+dashboard_ws_subscriber = DashboardWebSocketSubscriber(
+    manager=connection_manager,
+)
 
 
 def run_sampler_once() -> None:
@@ -131,6 +153,24 @@ async def sampler_loop() -> None:
 async def lifespan(
     app: FastAPI,
 ):
+    dashboard_ws_subscriber.attach_loop(
+        asyncio.get_running_loop()
+    )
+    event_bus.subscribe(
+        ReadingCreated,
+        dashboard_ws_subscriber.on_reading,
+    )
+    event_bus.subscribe(
+        ActuatorStateChanged,
+        dashboard_ws_subscriber.on_state,
+    )
+    event_bus.subscribe(
+        AlertCreated,
+        dashboard_ws_subscriber.on_alert,
+    )
+
+    start_mqtt_subscriber()
+
     sampler_task = (
         asyncio.create_task(
             sampler_loop()
@@ -141,6 +181,8 @@ async def lifespan(
         yield
 
     finally:
+        stop_mqtt_subscriber()
+
         sampler_task.cancel()
 
         with suppress(
@@ -209,7 +251,13 @@ app.include_router(
     overview_router
 )
 
-app.include_router(alerts_router)
+app.include_router(
+    alerts_router
+)
+
+app.include_router(
+    ws_router
+)
 
 
 @app.get("/")

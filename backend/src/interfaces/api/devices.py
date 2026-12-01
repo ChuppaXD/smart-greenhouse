@@ -1,3 +1,4 @@
+import logging
 from typing import Literal
 from uuid import UUID
 
@@ -8,6 +9,7 @@ from fastapi import (
     Query,
     status,
 )
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from application.devices.dto import (
@@ -30,13 +32,26 @@ from application.locations.zone_assignment_service import (
     ZoneAssignmentService,
 )
 from application.readings.dto import (
+    ReadingDto,
     SamplingDto,
     SamplingUpdateDto,
+)
+from application.readings.service import (
+    ReadingIngest,
 )
 from domain.actuators.state import (
     IllegalTransitionError,
 )
+from infrastructure.adapters.sensors.mqtt import (
+    MqttSensorAdapter,
+)
+from infrastructure.adapters.sensors.selector import (
+    SensorAdapterSelector,
+)
 from infrastructure.db import get_db
+from infrastructure.mqtt.subscriber import (
+    publish_sampling_config,
+)
 from infrastructure.observer_wiring import event_bus
 from infrastructure.persistence.actuator_state_repository import (
     ActuatorStateRepository,
@@ -44,12 +59,27 @@ from infrastructure.persistence.actuator_state_repository import (
 from infrastructure.persistence.device_repository import (
     DeviceRepository,
 )
+from infrastructure.persistence.reading_repository import (
+    ReadingRepository,
+)
 
 
 router = APIRouter(
     prefix="/api/devices",
     tags=["devices"],
 )
+
+logger = logging.getLogger(__name__)
+
+
+class DeviceSamplingResponse(BaseModel):
+    sampling_interval_seconds: int
+    tracking_enabled: bool
+
+
+class DeviceHttpReadingRequest(BaseModel):
+    value: float
+    unit: str
 
 
 def get_device_family_service(
@@ -215,6 +245,13 @@ def update_sampling(
             ),
         )
 
+    # Phase 12:
+    # Only MQTT devices with a configured broker
+    # publish retained configuration.
+    publish_sampling_config(
+        device
+    )
+
     return SamplingDto(
         device_id=device.id,
         sampling_interval_seconds=(
@@ -258,3 +295,111 @@ def transition_actuator(
             ),
             detail=str(exc),
         ) from exc
+
+
+@router.get(
+    "/{device_id}/sampling",
+    response_model=DeviceSamplingResponse,
+)
+def get_device_sampling(
+    device_id: UUID,
+    db: Session = Depends(get_db),
+):
+    repository = DeviceRepository(db)
+
+    device = repository.get_device(
+        device_id
+    )
+
+    if device is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found.",
+        )
+
+    return DeviceSamplingResponse(
+        sampling_interval_seconds=(
+            device.sampling_interval_seconds
+        ),
+        tracking_enabled=(
+            device.tracking_enabled
+        ),
+    )
+
+
+@router.post(
+    "/{device_id}/readings",
+    response_model=ReadingDto,
+    status_code=status.HTTP_201_CREATED,
+)
+def post_device_reading(
+    device_id: UUID,
+    request: DeviceHttpReadingRequest,
+    db: Session = Depends(get_db),
+):
+    device_repository = DeviceRepository(
+        db
+    )
+
+    device = (
+        device_repository.get_device(
+            device_id
+        )
+    )
+
+    if device is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found.",
+        )
+
+    if device.role != "sensor":
+        raise HTTPException(
+            status_code=404,
+            detail="Sensor device not found.",
+        )
+
+    protocol = (
+        device.default_config or {}
+    ).get("protocol")
+
+    if protocol != "http":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This endpoint requires "
+                "a protocol=http sensor."
+            ),
+        )
+
+    # Reuse the Phase 5 translator.
+    translator = MqttSensorAdapter()
+
+    try:
+        reading = translator.translate(
+            device,
+            request.model_dump(),
+            source="http",
+        )
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        ) from exc
+
+    # Reuse the Phase 5 ingest pipeline.
+    # Phase 11 event publishing happens there.
+    ingest = ReadingIngest(
+        device_repository=device_repository,
+        reading_repository=ReadingRepository(
+            db
+        ),
+        adapter_selector=SensorAdapterSelector(),
+        event_bus=event_bus,
+    )
+
+    return ingest.record(
+        device_id,
+        reading,
+    )
